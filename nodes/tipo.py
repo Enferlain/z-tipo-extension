@@ -68,12 +68,14 @@ def parse_prompt_attention(text):
       (abc) - increases attention to abc by a multiplier of 1.1
       (abc:3.12) - increases attention to abc by a multiplier of 3.12
       [abc] - decreases attention to abc by a multiplier of 1.1
-      \( - literal character '('
-      \[ - literal character '['
-      \) - literal character ')'
-      \] - literal character ']'
-      \\ - literal character '\'
+      \\( - literal character '('
+      \\[ - literal character '['
+      \\) - literal character ')'
+      \\] - literal character ']'
+      \\\\ - literal character '\\'
       anything else - just text
+
+    NOTE: A1111-style alternation [a|b] and scheduling [from:to:when] are passed through unchanged.
 
     >>> parse_prompt_attention('normal text')
     [['normal text', 1.0]]
@@ -81,7 +83,7 @@ def parse_prompt_attention(text):
     [['an ', 1.0], ['important', 1.1], [' word', 1.0]]
     >>> parse_prompt_attention('(unbalanced')
     [['unbalanced', 1.1]]
-    >>> parse_prompt_attention('\(literal\]')
+    >>> parse_prompt_attention('\\(literal\\]')
     [['(literal]', 1.0]]
     >>> parse_prompt_attention('(unnecessary)(parens)')
     [['unnecessaryparens', 1.1]]
@@ -96,6 +98,27 @@ def parse_prompt_attention(text):
      ['sky', 1.4641000000000006],
      ['.', 1.1]]
     """
+    # Pre-process: detect and temporarily protect A1111 special syntax
+    # [a|b] = alternation, [from:to:when] or [thing:step] = scheduling
+    import re as _re
+
+    # Patterns for A1111 special syntax inside square brackets
+    # Alternation: contains |
+    # Scheduling: contains : followed by digits (possibly with more :)
+    a1111_special_pattern = _re.compile(
+        r"\[([^\[\]]*(?:\|[^\[\]]*)+)\]|"  # Alternation: [a|b] or [a|b|c]
+        r"\[([^\[\]]*:[^\[\]]*)\]"  # Scheduling: [from:to] or [thing:step]
+    )
+
+    # Replace A1111 special syntax with placeholders
+    placeholders = []
+
+    def protect_a1111_syntax(match):
+        placeholder = f"\x00A1111_{len(placeholders)}\x00"
+        placeholders.append(match.group(0))  # Store original with brackets
+        return placeholder
+
+    protected_text = a1111_special_pattern.sub(protect_a1111_syntax, text)
 
     res = []
     round_brackets = []
@@ -108,7 +131,7 @@ def parse_prompt_attention(text):
         for p in range(start_position, len(res)):
             res[p][1] *= multiplier
 
-    for m in re_attention.finditer(text):
+    for m in re_attention.finditer(protected_text):
         text = m.group(0)
         weight = m.group(1)
 
@@ -149,10 +172,22 @@ def parse_prompt_attention(text):
         else:
             i += 1
 
+    # Restore A1111 special syntax placeholders
+    for i, item in enumerate(res):
+        for j, placeholder in enumerate(placeholders):
+            placeholder_token = f"\x00A1111_{j}\x00"
+            if placeholder_token in item[0]:
+                res[i][0] = item[0].replace(placeholder_token, placeholders[j])
+
     return res
 
 
 def apply_strength(tag_map, strength_map, strength_map_nl):
+    # Pattern to detect A1111 special syntax: [a|b], [from:to], etc.
+    import re as _re
+
+    a1111_tag_pattern = _re.compile(r"^\[.*[|:].*\]$")
+
     for cate in tag_map.keys():
         new_list = []
         # Skip natural language output at first
@@ -163,8 +198,8 @@ def apply_strength(tag_map, strength_map, strength_map_nl):
                 new_prompt = ""
                 for part, strength in strength_map_nl:
                     before, org_prompt = org_prompt.split(part, 1)
-                    new_prompt += before.replace("(", "\(").replace(")", "\)")
-                    part = part.replace("(", "\(").replace(")", "\)")
+                    new_prompt += before.replace("(", r"\(").replace(")", r"\)")
+                    part = part.replace("(", r"\(").replace(")", r"\)")
                     new_prompt += f"({part}:{strength})"
                 new_prompt += org_prompt
             else:
@@ -173,11 +208,21 @@ def apply_strength(tag_map, strength_map, strength_map_nl):
             continue
 
         for org_tag in tag_map[cate]:
-            tag = org_tag.replace("(", "\(").replace(")", "\)")
-            if org_tag in strength_map:
-                new_list.append(f"({tag}:{strength_map[org_tag]})")
+            # Check if this is A1111 special syntax - pass through unchanged
+            if a1111_tag_pattern.match(org_tag):
+                if org_tag in strength_map:
+                    # Wrap the whole A1111 syntax in emphasis
+                    new_list.append(f"({org_tag}:{strength_map[org_tag]})")
+                else:
+                    new_list.append(org_tag)
             else:
-                new_list.append(tag)
+                # Regular tag - escape parentheses as before
+                tag = org_tag.replace("(", r"\(").replace(")", r"\)")
+                if org_tag in strength_map:
+                    new_list.append(f"({tag}:{strength_map[org_tag]})")
+                else:
+                    new_list.append(tag)
+
         tag_map[cate] = new_list
     return tag_map
 
