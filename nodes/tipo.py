@@ -119,6 +119,75 @@ def ensure_a1111_wildcards_in_tag_map(tag_map, replacements):
     return tag_map
 
 
+def is_escaped(text: str, index: int) -> bool:
+    slash_count = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        slash_count += 1
+        cursor -= 1
+    return slash_count % 2 == 1
+
+
+def has_a1111_square_operator(content: str) -> bool:
+    depth = 0
+    for index, char in enumerate(content):
+        if is_escaped(content, index):
+            continue
+        if char == "[":
+            depth += 1
+            continue
+        if char == "]":
+            depth = max(0, depth - 1)
+            continue
+        if depth == 0 and char in "|:":
+            return True
+        if depth > 0 and char in "|:":
+            return True
+    return False
+
+
+def protect_a1111_square_syntax(text: str):
+    pieces = []
+    placeholders = []
+    cursor = 0
+
+    while cursor < len(text):
+        char = text[cursor]
+        if char != "[" or is_escaped(text, cursor):
+            pieces.append(char)
+            cursor += 1
+            continue
+
+        depth = 1
+        end = cursor + 1
+        while end < len(text) and depth:
+            if is_escaped(text, end):
+                end += 1
+                continue
+            if text[end] == "[":
+                depth += 1
+            elif text[end] == "]":
+                depth -= 1
+            end += 1
+
+        if depth:
+            pieces.append(char)
+            cursor += 1
+            continue
+
+        block = text[cursor:end]
+        content = block[1:-1]
+        if has_a1111_square_operator(content):
+            placeholder = f"\x00A1111_{len(placeholders)}\x00"
+            placeholders.append(block)
+            pieces.append(placeholder)
+        else:
+            pieces.append(block)
+        cursor = end
+
+    return "".join(pieces), placeholders
+
+
 def parse_prompt_attention(text):
     """
     Parses a string with attention tokens and returns a list of pairs: text and its associated weight.
@@ -156,27 +225,7 @@ def parse_prompt_attention(text):
      ['sky', 1.4641000000000006],
      ['.', 1.1]]
     """
-    # Pre-process: detect and temporarily protect A1111 special syntax
-    # [a|b] = alternation, [from:to:when] or [thing:step] = scheduling
-    import re as _re
-
-    # Patterns for A1111 special syntax inside square brackets
-    # Alternation: contains |
-    # Scheduling: contains : followed by digits (possibly with more :)
-    a1111_special_pattern = _re.compile(
-        r"\[([^\[\]]*(?:\|[^\[\]]*)+)\]|"  # Alternation: [a|b] or [a|b|c]
-        r"\[([^\[\]]*:[^\[\]]*)\]"  # Scheduling: [from:to] or [thing:step]
-    )
-
-    # Replace A1111 special syntax with placeholders
-    placeholders = []
-
-    def protect_a1111_syntax(match):
-        placeholder = f"\x00A1111_{len(placeholders)}\x00"
-        placeholders.append(match.group(0))  # Store original with brackets
-        return placeholder
-
-    protected_text = a1111_special_pattern.sub(protect_a1111_syntax, text)
+    protected_text, placeholders = protect_a1111_square_syntax(text)
 
     res = []
     round_brackets = []
