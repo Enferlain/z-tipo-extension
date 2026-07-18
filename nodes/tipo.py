@@ -59,6 +59,64 @@ re_attention = re.compile(
 )
 
 re_break = re.compile(r"\s*\bBREAK\b\s*", re.S)
+a1111_wildcard_pattern = re.compile(r"__([^_]+(?:_[^_]+)*)__")
+
+
+def protect_a1111_wildcards(text: str):
+    replacements = {}
+
+    def replace_match(match):
+        placeholder = f"a1111wildcardtoken{len(replacements)}"
+        replacements[placeholder] = match.group(0)
+        return placeholder
+
+    return a1111_wildcard_pattern.sub(replace_match, text), replacements
+
+
+def restore_a1111_wildcards(value, replacements):
+    if not replacements:
+        return value
+    if isinstance(value, str):
+        for placeholder, wildcard in replacements.items():
+            value = value.replace(placeholder, wildcard)
+        return value
+    if isinstance(value, list):
+        return [restore_a1111_wildcards(item, replacements) for item in value]
+    if isinstance(value, tuple):
+        return tuple(restore_a1111_wildcards(item, replacements) for item in value)
+    if isinstance(value, dict):
+        return {
+            key: restore_a1111_wildcards(item, replacements)
+            for key, item in value.items()
+        }
+    return value
+
+
+def value_contains_placeholder(value, placeholders):
+    if isinstance(value, str):
+        return any(placeholder in value for placeholder in placeholders)
+    if isinstance(value, (list, tuple)):
+        return any(value_contains_placeholder(item, placeholders) for item in value)
+    if isinstance(value, dict):
+        return any(
+            value_contains_placeholder(item, placeholders)
+            for item in value.values()
+        )
+    return False
+
+
+def ensure_a1111_wildcards_in_tag_map(tag_map, replacements):
+    if not replacements or not isinstance(tag_map, dict):
+        return tag_map
+    tag_map.setdefault("general", [])
+    if not isinstance(tag_map["general"], list):
+        return tag_map
+
+    for placeholder in replacements:
+        if value_contains_placeholder(tag_map["general"], [placeholder]):
+            continue
+        tag_map["general"].append(placeholder)
+    return tag_map
 
 
 def parse_prompt_attention(text):
@@ -323,7 +381,7 @@ class TIPO:
             models.load_model(target, gguf, device=device, **extra)
             current_model = (tipo_model, device)
         aspect_ratio = width / height
-        prompt_without_extranet = tags
+        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
         prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
 
         nl_prompt_parse_strength = parse_prompt_attention(nl_prompt)
@@ -388,6 +446,7 @@ class TIPO:
             min_p=min_p,
             top_k=top_k,
         )
+        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
 
         addon = {
             "tags": [],
@@ -414,11 +473,14 @@ class TIPO:
 
         tag_map = apply_strength(tag_map, strength_map, strength_map_nl)
         formatted_prompt_by_tipo = apply_format(tag_map, format)
-        return (
-            formatted_prompt_by_tipo,
-            formatted_prompt_by_user,
-            unformatted_prompt_by_tipo,
-            unformatted_prompt_by_user,
+        return restore_a1111_wildcards(
+            (
+                formatted_prompt_by_tipo,
+                formatted_prompt_by_user,
+                unformatted_prompt_by_tipo,
+                unformatted_prompt_by_user,
+            ),
+            wildcard_replacements,
         )
 
 
@@ -493,7 +555,7 @@ class TIPOOperation:
             models.load_model(target, gguf, device=device)
             current_model = (tipo_model, device)
         aspect_ratio = width / height
-        prompt_without_extranet = tags
+        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
         prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
 
         nl_prompt_wihtout_extranet = nl_prompt
@@ -540,6 +602,7 @@ class TIPOOperation:
             min_p=min_p,
             top_k=top_k,
         )
+        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
 
         addon = {
             "tags": [],
@@ -560,13 +623,16 @@ class TIPOOperation:
                     continue
                 addon["tags"].append(tag)
         addon = apply_strength(addon, strength_map, strength_map_nl)
-        addon["user_tags"] = prompt_without_extranet
+        addon["user_tags"] = tags
         addon["user_nl"] = nl_prompt_wihtout_extranet
 
         tag_map = apply_strength(tag_map, strength_map, strength_map_nl)
-        return (
-            tag_map,
-            addon,
+        return restore_a1111_wildcards(
+            (
+                tag_map,
+                addon,
+            ),
+            wildcard_replacements,
         )
 
 
@@ -613,7 +679,7 @@ class TIPOFormat:
         addon = addon_output
         tag_map = full_output
 
-        prompt_without_extranet = tags
+        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
         prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
 
         nl_prompt_parse_strength = parse_prompt_attention(nl_prompt)
@@ -657,16 +723,20 @@ class TIPOFormat:
         )
         formatted_prompt_by_user = apply_format(org_formatted_prompt, format)
         unformatted_prompt_by_user = tags + nl_prompt
+        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
         formatted_prompt_by_tipo = apply_format(tag_map, format)
         unformatted_prompt_by_tipo = (
             tags + ", " + ", ".join(addon["tags"]) + "\n" + addon["nl"]
         )
 
-        return (
-            formatted_prompt_by_tipo,
-            formatted_prompt_by_user,
-            unformatted_prompt_by_tipo,
-            unformatted_prompt_by_user,
+        return restore_a1111_wildcards(
+            (
+                formatted_prompt_by_tipo,
+                formatted_prompt_by_user,
+                unformatted_prompt_by_tipo,
+                unformatted_prompt_by_user,
+            ),
+            wildcard_replacements,
         )
 
 
