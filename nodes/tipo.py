@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import re
 from pathlib import Path
@@ -60,64 +61,66 @@ re_attention = re.compile(
 
 re_break = re.compile(r"\s*\bBREAK\b\s*", re.S)
 a1111_wildcard_pattern = re.compile(r"__([^_]+(?:_[^_]+)*)__")
+_a1111_wildcard_expander = None
+_a1111_wildcard_expander_loaded = False
 
 
-def protect_a1111_wildcards(text: str):
-    replacements = {}
+def get_a1111_wildcard_expander():
+    global _a1111_wildcard_expander, _a1111_wildcard_expander_loaded
+    if _a1111_wildcard_expander_loaded:
+        return _a1111_wildcard_expander
 
-    def replace_match(match):
-        placeholder = f"a1111wildcardtoken{len(replacements)}"
-        replacements[placeholder] = match.group(0)
-        return placeholder
-
-    return a1111_wildcard_pattern.sub(replace_match, text), replacements
-
-
-def restore_a1111_wildcards(value, replacements):
-    if not replacements:
-        return value
-    if isinstance(value, str):
-        for placeholder, wildcard in replacements.items():
-            value = value.replace(placeholder, wildcard)
-        return value
-    if isinstance(value, list):
-        return [restore_a1111_wildcards(item, replacements) for item in value]
-    if isinstance(value, tuple):
-        return tuple(restore_a1111_wildcards(item, replacements) for item in value)
-    if isinstance(value, dict):
-        return {
-            key: restore_a1111_wildcards(item, replacements)
-            for key, item in value.items()
-        }
-    return value
-
-
-def value_contains_placeholder(value, placeholders):
-    if isinstance(value, str):
-        return any(placeholder in value for placeholder in placeholders)
-    if isinstance(value, (list, tuple)):
-        return any(value_contains_placeholder(item, placeholders) for item in value)
-    if isinstance(value, dict):
-        return any(
-            value_contains_placeholder(item, placeholders)
-            for item in value.values()
+    _a1111_wildcard_expander_loaded = True
+    wildcard_module_path = (
+        Path(__file__).resolve().parents[2]
+        / "A1111_Prompt_Node"
+        / "parser"
+        / "wildcards.py"
+    )
+    if not wildcard_module_path.exists():
+        logger.warning(
+            "A1111 Prompt Node wildcard expander not found at %s; leaving wildcards unresolved for TIPO.",
+            wildcard_module_path,
         )
-    return False
+        return None
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "a1111_prompt_node_wildcards_for_tipo",
+            wildcard_module_path,
+        )
+        if not spec or not spec.loader:
+            raise ImportError(f"Could not load spec for {wildcard_module_path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _a1111_wildcard_expander = getattr(module, "expand_wildcards", None)
+    except Exception as exc:
+        logger.warning(
+            "Failed to load A1111 Prompt Node wildcard expander for TIPO: %s",
+            exc,
+        )
+        _a1111_wildcard_expander = None
+
+    return _a1111_wildcard_expander
 
 
-def ensure_a1111_wildcards_in_tag_map(tag_map, replacements):
-    if not replacements or not isinstance(tag_map, dict):
-        return tag_map
-    tag_map.setdefault("general", [])
-    if not isinstance(tag_map["general"], list):
-        return tag_map
+def expand_a1111_wildcards_for_tipo(text: str) -> str:
+    if not text or not a1111_wildcard_pattern.search(text):
+        return text
 
-    for placeholder in replacements:
-        if value_contains_placeholder(tag_map["general"], [placeholder]):
-            continue
-        tag_map["general"].append(placeholder)
-    return tag_map
+    expander = get_a1111_wildcard_expander()
+    if expander is None:
+        return text
 
+    try:
+        expanded = expander(text)
+    except Exception as exc:
+        logger.warning("Failed to expand A1111 wildcards before TIPO: %s", exc)
+        return text
+
+    if expanded != text:
+        logger.info("Expanded A1111 wildcards before TIPO.")
+    return expanded
 
 def is_escaped(text: str, index: int) -> bool:
     slash_count = 0
@@ -430,8 +433,8 @@ class TIPO:
             models.load_model(target, gguf, device=device, **extra)
             current_model = (tipo_model, device)
         aspect_ratio = width / height
-        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
-        prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
+        tags = expand_a1111_wildcards_for_tipo(tags)
+        prompt_parse_strength = parse_prompt_attention(tags)
 
         nl_prompt_parse_strength = parse_prompt_attention(nl_prompt)
         nl_prompt = ""
@@ -495,8 +498,6 @@ class TIPO:
             min_p=min_p,
             top_k=top_k,
         )
-        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
-
         addon = {
             "tags": [],
             "nl": "",
@@ -522,14 +523,11 @@ class TIPO:
 
         tag_map = apply_strength(tag_map, strength_map, strength_map_nl)
         formatted_prompt_by_tipo = apply_format(tag_map, format)
-        return restore_a1111_wildcards(
-            (
-                formatted_prompt_by_tipo,
-                formatted_prompt_by_user,
-                unformatted_prompt_by_tipo,
-                unformatted_prompt_by_user,
-            ),
-            wildcard_replacements,
+        return (
+            formatted_prompt_by_tipo,
+            formatted_prompt_by_user,
+            unformatted_prompt_by_tipo,
+            unformatted_prompt_by_user,
         )
 
 
@@ -604,8 +602,8 @@ class TIPOOperation:
             models.load_model(target, gguf, device=device)
             current_model = (tipo_model, device)
         aspect_ratio = width / height
-        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
-        prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
+        tags = expand_a1111_wildcards_for_tipo(tags)
+        prompt_parse_strength = parse_prompt_attention(tags)
 
         nl_prompt_wihtout_extranet = nl_prompt
         nl_prompt_parse_strength = parse_prompt_attention(nl_prompt)
@@ -651,8 +649,6 @@ class TIPOOperation:
             min_p=min_p,
             top_k=top_k,
         )
-        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
-
         addon = {
             "tags": [],
             "nl": "",
@@ -676,12 +672,9 @@ class TIPOOperation:
         addon["user_nl"] = nl_prompt_wihtout_extranet
 
         tag_map = apply_strength(tag_map, strength_map, strength_map_nl)
-        return restore_a1111_wildcards(
-            (
-                tag_map,
-                addon,
-            ),
-            wildcard_replacements,
+        return (
+            tag_map,
+            addon,
         )
 
 
@@ -728,8 +721,8 @@ class TIPOFormat:
         addon = addon_output
         tag_map = full_output
 
-        prompt_without_extranet, wildcard_replacements = protect_a1111_wildcards(tags)
-        prompt_parse_strength = parse_prompt_attention(prompt_without_extranet)
+        tags = expand_a1111_wildcards_for_tipo(tags)
+        prompt_parse_strength = parse_prompt_attention(tags)
 
         nl_prompt_parse_strength = parse_prompt_attention(nl_prompt)
         nl_prompt = ""
@@ -772,20 +765,16 @@ class TIPOFormat:
         )
         formatted_prompt_by_user = apply_format(org_formatted_prompt, format)
         unformatted_prompt_by_user = tags + nl_prompt
-        tag_map = ensure_a1111_wildcards_in_tag_map(tag_map, wildcard_replacements)
         formatted_prompt_by_tipo = apply_format(tag_map, format)
         unformatted_prompt_by_tipo = (
             tags + ", " + ", ".join(addon["tags"]) + "\n" + addon["nl"]
         )
 
-        return restore_a1111_wildcards(
-            (
-                formatted_prompt_by_tipo,
-                formatted_prompt_by_user,
-                unformatted_prompt_by_tipo,
-                unformatted_prompt_by_user,
-            ),
-            wildcard_replacements,
+        return (
+            formatted_prompt_by_tipo,
+            formatted_prompt_by_user,
+            unformatted_prompt_by_tipo,
+            unformatted_prompt_by_user,
         )
 
 
