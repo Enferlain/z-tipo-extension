@@ -1,6 +1,7 @@
 import importlib.util
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,8 @@ def get_a1111_wildcard_expander():
         )
         return None
 
+    spec = None
+    module = None
     try:
         spec = importlib.util.spec_from_file_location(
             "a1111_prompt_node_wildcards_for_tipo",
@@ -92,9 +95,12 @@ def get_a1111_wildcard_expander():
         if not spec or not spec.loader:
             raise ImportError(f"Could not load spec for {wildcard_module_path}")
         module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         _a1111_wildcard_expander = getattr(module, "expand_wildcards", None)
     except Exception as exc:
+        if spec and module is not None and sys.modules.get(spec.name) is module:
+            del sys.modules[spec.name]
         logger.warning(
             "Failed to load A1111 Prompt Node wildcard expander for TIPO: %s",
             exc,
